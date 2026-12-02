@@ -105,6 +105,7 @@
   .toolbar select{width:auto; flex:1;}
   .count{font-size:12.5px; color:var(--muted); margin-bottom:10px;}
 </style>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
 </head>
 <body>
 <div class="app ui">
@@ -159,11 +160,12 @@
       </div>
 
       <label>Proveedor</label>
-      <input type="text" id="fProveedor" list="proveedoresList" placeholder="Nombre del proveedor" oninput="mostrarMetodoAcordado()">
+      <input type="text" id="fProveedor" list="proveedoresList" placeholder="Nombre del proveedor" oninput="mostrarMetodoAcordado()" onchange="cruzarRutConBase('nombre')">
       <div id="metodoHint" class="sub" style="margin-top:4px;"></div>
 
       <label>RUT del proveedor</label>
-      <input type="text" id="fRut" placeholder="000000000000">
+      <input type="text" id="fRut" placeholder="000000000000" onchange="cruzarRutConBase('manual')">
+      <div id="rutHint" class="sub" style="margin-top:4px;"></div>
       <datalist id="proveedoresList"></datalist>
 
       <div class="row2">
@@ -173,7 +175,8 @@
         </div>
         <div>
           <label>Fecha de factura</label>
-          <input type="date" id="fFecha">
+          <input type="date" id="fFecha" onchange="mostrarAvisoFecha()">
+          <div id="fechaHint" class="sub" style="margin-top:4px;"></div>
         </div>
       </div>
 
@@ -196,6 +199,7 @@
 
       <label>Método de pago</label>
       <select id="fMetodo">
+        <option value="">Elegí el método de pago...</option>
         <option value="Crédito">Crédito</option>
         <option value="Transferencia">Transferencia</option>
         <option value="Cheque">Cheque</option>
@@ -266,6 +270,105 @@ function distanciaLevenshtein(a, b){
 
 let PROVEEDORES_NORM = PROVEEDORES.map(p => ({ original: p, norm: normalizarNombre(p) }));
 
+// ---- Cruce de RUT con el Maestro de proveedores ----
+// RUT del propio hotel (comprador): nunca puede ser el RUT del proveedor.
+const RUT_PROPIO = '219388110019';
+const NOMBRE_HOTEL = 'Casa Chica (MJA SAS)';
+let RUT_POR_NOMBRE = {};   // nombre normalizado -> RUT (12 dígitos)
+let NOMBRE_POR_RUT = {};   // RUT -> nombre en la base
+let rutDeshacer = null;    // para el botón "Deshacer"
+
+function rut12(s){
+  const d = String(s || '').replace(/\D/g, '');
+  return (d.length >= 9 && d.length <= 12) ? d.padStart(12, '0') : d;
+}
+// Dígito verificador del RUT uruguayo
+function rutValido(r){
+  if(!/^\d{12}$/.test(r)) return false;
+  const w = [4,3,2,9,8,7,6,5,4,3,2];
+  let s = 0; for(let i=0;i<11;i++) s += w[i] * +r[i];
+  let dv = 11 - (s % 11); if(dv === 11) dv = 0; if(dv === 10) return false;
+  return dv === +r[11];
+}
+function armarIndicesRut(lista){
+  RUT_POR_NOMBRE = {}; NOMBRE_POR_RUT = {};
+  (lista || []).forEach(p => {
+    const r = rut12(p.rut);
+    if(!rutValido(r) || r === RUT_PROPIO) return;
+    const k = normalizarNombre(p.nombre);
+    if(k && !RUT_POR_NOMBRE[k]) RUT_POR_NOMBRE[k] = r;
+    if(!NOMBRE_POR_RUT[r]) NOMBRE_POR_RUT[r] = p.nombre;
+  });
+}
+
+// modo: 'foto' (recién leída), 'nombre' (eligieron proveedor), 'manual' (escribieron el RUT)
+function cruzarRutConBase(modo){
+  const fP = document.getElementById('fProveedor');
+  const fR = document.getElementById('fRut');
+  const hint = document.getElementById('rutHint');
+  if(!fP || !fR || !hint) return;
+  hint.innerHTML = '';
+  const nombre = fP.value.trim();
+  const leido = rut12(fR.value);
+  const rutBase = RUT_POR_NOMBRE[normalizarNombre(nombre)];
+  const deshacer = (campo, valor) => {
+    rutDeshacer = { campo, valor };
+    return ` <button type="button" style="border:none;background:none;color:var(--forest);text-decoration:underline;cursor:pointer;font-size:12.5px;" onclick="deshacerCruceRut()">Deshacer</button>`;
+  };
+  const ok = t => `<span style="color:var(--forest); font-weight:600;">${t}</span>`;
+  const warn = t => `<span style="color:var(--warn-ink); font-weight:600;">${t}</span>`;
+
+  // A) El proveedor está en la base: manda el RUT de la base
+  if(rutBase){
+    if(leido === rutBase) return;
+    if(modo === 'manual'){
+      hint.innerHTML = warn(`⚠️ En la base, ${escapeHtml(nombre)} tiene RUT ${rutBase}.`) +
+        ` <button type="button" style="border:none;background:none;color:var(--forest);text-decoration:underline;cursor:pointer;font-size:12.5px;" onclick="document.getElementById('fRut').value='${rutBase}'; cruzarRutConBase('nombre');">Usar el de la base</button>`;
+      return;
+    }
+    const antes = fR.value;
+    fR.value = rutBase;
+    let txt = antes
+      ? `🔄 RUT corregido según la base de proveedores (la foto decía ${escapeHtml(antes)})`
+      : `🔄 RUT completado desde la base de proveedores`;
+    const otro = NOMBRE_POR_RUT[leido];
+    if(otro && normalizarNombre(otro) !== normalizarNombre(nombre)){
+      txt += ` — ojo: ese RUT es de "${escapeHtml(otro)}", revisá que el proveedor sea el correcto`;
+    }
+    hint.innerHTML = ok(txt) + deshacer('rut', antes);
+    return;
+  }
+
+  // B) El nombre no está en la base pero el RUT sí: se usa el nombre de la base
+  if(leido && NOMBRE_POR_RUT[leido]){
+    const nombreBase = NOMBRE_POR_RUT[leido];
+    if(modo === 'nombre' && nombre){
+      hint.innerHTML = warn(`⚠️ Ese RUT corresponde a "${escapeHtml(nombreBase)}" en la base.`);
+      return;
+    }
+    fP.value = nombreBase;
+    mostrarMetodoAcordado();
+    hint.innerHTML = ok(`🔄 Proveedor identificado por RUT: "${escapeHtml(nombreBase)}"` +
+      (nombre ? ` (la foto decía "${escapeHtml(nombre)}")` : '')) + deshacer('proveedor', nombre);
+    return;
+  }
+
+  // C) Controles cuando no hay coincidencia en la base
+  if(leido && leido === RUT_PROPIO){
+    hint.innerHTML = warn(`⚠️ Ese es el RUT de ${NOMBRE_HOTEL} (el comprador). Poné el RUT del proveedor que figura arriba en la factura.`);
+  } else if(leido && !rutValido(leido)){
+    hint.innerHTML = warn(`⚠️ El RUT no es válido (son 12 dígitos y el último es de control). Revisalo contra la factura.`);
+  }
+}
+
+function deshacerCruceRut(){
+  if(!rutDeshacer) return;
+  if(rutDeshacer.campo === 'rut') document.getElementById('fRut').value = rutDeshacer.valor;
+  else { document.getElementById('fProveedor').value = rutDeshacer.valor; mostrarMetodoAcordado(); }
+  rutDeshacer = null;
+  document.getElementById('rutHint').innerHTML = '';
+}
+
 function mostrarMetodoAcordado(){
   const nombreCrudo = document.getElementById('fProveedor').value.trim();
   const hint = document.getElementById('metodoHint');
@@ -286,7 +389,7 @@ function mostrarMetodoAcordado(){
       }
       const umbral = Math.max(2, Math.floor(norm.length * 0.3));
       if(mejor && mejorDist <= umbral){
-        hint.innerHTML = `${hintTexto}<span style="color:var(--warn-ink); font-weight:600;">⚠️ No está exacto en la base — ¿quisiste decir "${escapeHtml(mejor.original)}"?</span> <button type="button" style="border:none;background:none;color:var(--forest);text-decoration:underline;cursor:pointer;font-size:12.5px;" onclick="document.getElementById('fProveedor').value='${mejor.original.replace(/'/g,"\\'")}'; mostrarMetodoAcordado();">Usar este</button>`;
+        hint.innerHTML = `${hintTexto}<span style="color:var(--warn-ink); font-weight:600;">⚠️ No está exacto en la base — ¿quisiste decir "${escapeHtml(mejor.original)}"?</span> <button type="button" style="border:none;background:none;color:var(--forest);text-decoration:underline;cursor:pointer;font-size:12.5px;" onclick="document.getElementById('fProveedor').value='${mejor.original.replace(/'/g,"\\'")}'; mostrarMetodoAcordado(); cruzarRutConBase('nombre');">Usar este</button>`;
         return;
       } else {
         hintTexto += `⚠️ Este proveedor no está en la base — revisá que el nombre esté bien escrito. Si es nuevo, al guardar queda registrado para revisión de administración.`;
@@ -306,24 +409,48 @@ function poblarDatalist(){
 poblarDatalist();
 
 // Lee la base central de proveedores (Google Sheets) a través del Apps Script
+// Lee la respuesta del script. Si no es JSON (URL equivocada, script sin permisos,
+// implementación archivada...) da un mensaje entendible en lugar del error de Safari.
+async function leerJSON(resp){
+  const txt = await resp.text();
+  try { return JSON.parse(txt); }
+  catch(e){ throw new Error('El script no respondió bien. Revisá en ⚙️ Configuración que la URL sea la del script (empieza con https://script.google.com/ y termina en /exec). Si está bien, avisá a administración.'); }
+}
+
 async function cargarProveedores(){
   const info = document.getElementById('baseInfo');
   const scriptUrl = getScriptUrl();
   if(!scriptUrl){ info.textContent = ''; return; }
-  info.textContent = 'Cargando base de proveedores...';
+  const aplicar = lista => {
+    PROVEEDORES = lista.map(p=>p.nombre);
+    METODO_ACORDADO = {};
+    lista.forEach(p=>{ if(p.metodo) METODO_ACORDADO[p.nombre] = p.metodo; });
+    PROVEEDORES_NORM = PROVEEDORES.map(p => ({ original: p, norm: normalizarNombre(p) }));
+    armarIndicesRut(lista);
+    poblarDatalist();
+  };
+  // Copia guardada en este dispositivo: la página queda lista al instante
+  const CK = 'cache_prov_' + location.pathname;
+  let copia = null;
+  try{ copia = JSON.parse(localStorage.getItem(CK) || 'null'); }catch(e){ copia = null; }
+  if(copia && copia.lista && copia.lista.length){
+    aplicar(copia.lista);
+    info.textContent = `Base de proveedores: ${PROVEEDORES.length} (actualizando...)`;
+  } else {
+    info.textContent = 'Cargando base de proveedores...';
+  }
   try{
     const resp = await fetch(scriptUrl + '?accion=proveedores');
-    const result = await resp.json();
+    const result = await leerJSON(resp);
     if(!result.ok || !result.proveedores || !result.proveedores.length) throw new Error(result.error || 'lista vacía');
-    PROVEEDORES = result.proveedores.map(p=>p.nombre);
-    METODO_ACORDADO = {};
-    result.proveedores.forEach(p=>{ if(p.metodo) METODO_ACORDADO[p.nombre] = p.metodo; });
-    PROVEEDORES_NORM = PROVEEDORES.map(p => ({ original: p, norm: normalizarNombre(p) }));
-    poblarDatalist();
+    aplicar(result.proveedores);
+    try{ localStorage.setItem(CK, JSON.stringify({ t: Date.now(), lista: result.proveedores })); }catch(e){}
     info.textContent = `Base de proveedores: ${PROVEEDORES.length} (actualizada)`;
   }catch(err){
-    console.warn('No se pudo leer la base central, uso la lista de respaldo.', err);
-    info.textContent = `Base de proveedores: ${PROVEEDORES.length} (lista de respaldo — no se pudo leer la base central)`;
+    console.warn('No se pudo leer la base central.', err);
+    info.textContent = (copia && copia.lista && copia.lista.length)
+      ? `Base de proveedores: ${PROVEEDORES.length} (copia guardada en este dispositivo)`
+      : `Base de proveedores: ${PROVEEDORES.length} (lista de respaldo — no se pudo leer la base central)`;
   }
 }
 
@@ -341,9 +468,24 @@ function cargarConfigGuardada(){
   document.getElementById('cfgScriptUrl').value = localStorage.getItem('script_url_casachica') || '';
 }
 
+// La URL del script tiene que ser la de Google Apps Script (termina en /exec),
+// no la dirección de esta página.
+function urlScriptValida(u){
+  return /^https:\/\/script\.google\.com\/(a\/[^\/\s]+\/)?macros\/s\/[A-Za-z0-9_\-]+\/exec$/.test(u || '');
+}
+
 function guardarConfig(){
-  localStorage.setItem('gemini_api_key', document.getElementById('cfgApiKey').value.trim());
-  localStorage.setItem('script_url_casachica', document.getElementById('cfgScriptUrl').value.trim());
+  const clave = document.getElementById('cfgApiKey').value.trim();
+  const url = document.getElementById('cfgScriptUrl').value.replace(/\s+/g, '');
+  if(!clave){ alert('Falta la clave de API de Gemini.'); return; }
+  if(!urlScriptValida(url)){
+    alert('La URL del script no es correcta.\n\nTiene que empezar con https://script.google.com/macros/s/ y terminar en /exec.\n\nOjo: no es la dirección de esta página (github.io).');
+    document.getElementById('cfgScriptUrl').focus();
+    return;
+  }
+  document.getElementById('cfgScriptUrl').value = url;
+  localStorage.setItem('gemini_api_key', clave);
+  localStorage.setItem('script_url_casachica', url);
   toggleConfig();
   alert('Configuración guardada en este dispositivo.');
   cargarProveedores();
@@ -354,6 +496,10 @@ function getScriptUrl(){ return localStorage.getItem('script_url_casachica') || 
 
 cargarConfigGuardada();
 if(!getApiKey() || !getScriptUrl()){ document.getElementById('configCard').style.display = 'block'; }
+else if(!urlScriptValida(getScriptUrl())){
+  document.getElementById('configCard').style.display = 'block';
+  setTimeout(()=>alert('La URL del script guardada en este dispositivo no es correcta.\n\nEn Configuración, pegá la URL que empieza con https://script.google.com/macros/s/ y termina en /exec, y tocá Guardar.'), 300);
+}
 cargarProveedores();
 
 async function abrirCamara(){
@@ -385,15 +531,18 @@ function cerrarCamara(){
 async function capturarFoto(){
   const video = document.getElementById('video');
   const canvas = document.getElementById('canvas');
-  const maxDim = 1400;
+  const maxDim = 1280;
   let w = video.videoWidth, h = video.videoHeight;
   if(w > h && w > maxDim){ h = Math.round(h * maxDim/w); w = maxDim; }
   else if(h > maxDim){ w = Math.round(w * maxDim/h); h = maxDim; }
   canvas.width = w; canvas.height = h;
   canvas.getContext('2d').drawImage(video, 0, 0, w, h);
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.75);
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+  const completa = document.createElement('canvas');   // cuadro a resolución completa, para leer el QR
+  completa.width = video.videoWidth; completa.height = video.videoHeight;
+  completa.getContext('2d').drawImage(video, 0, 0);
   cerrarCamara();
-  await procesarImagen(dataUrl.split(',')[1], 'image/jpeg', 'Foto tomada con cámara');
+  await procesarImagen(dataUrl.split(',')[1], 'image/jpeg', 'Foto tomada con cámara', completa);
 }
 
 function showTab(t){
@@ -412,11 +561,86 @@ function selectPill(el, group){
 document.getElementById('fileInput').addEventListener('change', async (e)=>{
   const file = e.target.files[0];
   if(!file) return;
-  const resized = await resizeImage(file, 1400);
-  await procesarImagen(resized.base64, resized.mediaType, file.name || 'Foto elegida');
+  const resized = await resizeImage(file, 1280);
+  await procesarImagen(resized.base64, resized.mediaType, file.name || 'Foto elegida', file);
 });
 
-async function procesarImagen(base64, mediaType, nombre){
+// ---- Código QR de DGI (e-Factura) ----
+// El QR de los CFE trae: RUT emisor, tipo de CFE, serie, número, total, fecha y código de seguridad.
+// Si la foto lo tiene, esos datos se toman del QR (son exactos) y Gemini completa el resto.
+const CFE_NOTA_CREDITO = ['102','112','122','132','142','152'];
+let ultimoQR = null;
+function parsearQRDGI(txt){
+  const m = String(txt || '').match(/consultaQR\/cfe\?(.+)$/i);
+  if(!m) return null;
+  let s = m[1].trim(); try{ s = decodeURIComponent(s); }catch(e){}
+  const p = s.split(',').map(x=>x.trim());
+  if(p.length < 6) return null;
+  const f = (p[5] || '').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  return {
+    rut: (p[0]||'').replace(/\D/g,''), tipoCFE: p[1], serie: p[2], numero: (p[3]||'').replace(/\D/g,''),
+    total: parseFloat(p[4]), fecha: f ? `${f[3]}-${f[2].padStart(2,'0')}-${f[1].padStart(2,'0')}` : '',
+    nc: CFE_NOTA_CREDITO.includes(p[1]), texto: txt
+  };
+}
+function cargarImagenQR(fuente){
+  return new Promise((resolve, reject)=>{
+    if(fuente instanceof HTMLCanvasElement){ resolve(fuente); return; }
+    const img = new Image();
+    img.onload = ()=>resolve(img); img.onerror = reject;
+    if(fuente instanceof Blob){ const u = URL.createObjectURL(fuente); img.src = u; }
+    else img.src = fuente;
+  });
+}
+async function decodificarRecorte(img, sx, sy, sw, sh, max){
+  const k = Math.min(1, max / Math.max(sw, sh));
+  const c = document.createElement('canvas');
+  c.width = Math.round(sw*k); c.height = Math.round(sh*k);
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  if('BarcodeDetector' in window){
+    try{
+      const det = new BarcodeDetector({ formats: ['qr_code'] });
+      const r = await det.detect(c);
+      if(r && r.length) return r.map(x=>x.rawValue).find(v=>/consultaQR/i.test(v)) || r[0].rawValue;
+    }catch(e){}
+  }
+  if(typeof jsQR === 'function'){
+    const d = ctx.getImageData(0, 0, c.width, c.height);
+    const r = jsQR(d.data, d.width, d.height, { inversionAttempts: 'attemptBoth' });
+    if(r && r.data) return r.data;
+  }
+  return null;
+}
+async function buscarQR(fuente){
+  try{
+    if(!fuente) return null;
+    const img = await cargarImagenQR(fuente);
+    const W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
+    // Toda la hoja, y después la mitad de abajo (donde suele estar el QR de DGI) con más detalle
+    const intentos = [[0,0,W,H,1600],[0,H*0.45,W,H*0.55,1800],[0,H*0.5,W*0.55,H*0.5,1400],[0,0,W*0.55,H*0.5,1400]];
+    for(const [x,y,w,h,mx] of intentos){
+      const t = await decodificarRecorte(img, x, y, w, h, mx);
+      const q = t && parsearQRDGI(t);
+      if(q) return q;
+    }
+  }catch(e){ console.warn('QR', e); }
+  return null;
+}
+function combinarConQR(data, qr){
+  const d = Object.assign({}, data || {});
+  if(qr.rut) d.rut = qr.rut;
+  if(qr.numero) d.numero_factura = qr.numero;
+  if(qr.fecha) d.fecha = qr.fecha;
+  if(!isNaN(qr.total)) d.importe_total = Math.abs(qr.total);
+  if(qr.nc) d.tipo_documento = 'Nota de crédito';
+  return d;
+}
+function avisoQR(qr){
+  return `<div class="status ok" style="margin-top:6px;">🔳 Código QR de DGI leído: RUT, N°, fecha e importe tomados del QR (datos exactos).${qr.nc ? ' <b>Es una NOTA DE CRÉDITO.</b>' : ''}</div>`;
+}
+
+async function procesarImagen(base64, mediaType, nombre, fuenteQR){
   currentPhotoBase64 = base64;
   currentPhotoMedia = mediaType;
 
@@ -428,9 +652,19 @@ async function procesarImagen(base64, mediaType, nombre){
   document.getElementById('formCard').style.display = 'none';
 
   try{
-    const data = await leerFactura(base64, mediaType);
+    ultimoQR = null;
+    const qrP = buscarQR(fuenteQR || ('data:' + mediaType + ';base64,' + base64));
+    let data, errGemini = null;
+    try{ data = await leerFactura(base64, mediaType); }catch(e){ errGemini = e; data = {}; }
+    const qr = await qrP;
+    if(qr){ ultimoQR = qr; data = combinarConQR(data, qr); }
+    else if(errGemini) throw errGemini;
     llenarFormulario(data);
+    if(qr && qr.nc && !document.getElementById('tipoDocRow')){
+      const c = document.getElementById('fComentario'); if(c && !c.value) c.value = 'Nota de crédito';
+    }
     statusWrap.innerHTML = `<div class="status ok">✓ Datos leídos. Revisá y confirmá antes de guardar.</div>`;
+    if(ultimoQR) statusWrap.insertAdjacentHTML('beforeend', avisoQR(ultimoQR));
   }catch(err){
     console.error(err);
     statusWrap.innerHTML = `<div class="status warn">No se pudo leer automáticamente: ${escapeHtml(err.message || String(err))}</div>`;
@@ -452,7 +686,7 @@ function resizeImage(file, maxDim){
       const canvas = document.createElement('canvas');
       canvas.width = w; canvas.height = h;
       canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.65);
       resolve({ base64: dataUrl.split(',')[1], mediaType: 'image/jpeg' });
     };
     img.onerror = reject;
@@ -464,9 +698,9 @@ async function leerFactura(base64, mediaType){
   const prompt = `Esta imagen es una factura uruguaya (e-Factura o factura común). Extraé estos datos y respondé SOLO con un objeto JSON, sin texto adicional, sin backticks de markdown:
 {
   "proveedor": "razón social del EMISOR de la factura tal cual figura impresa",
-  "rut": "RUT del EMISOR (11 dígitos, con o sin puntos, tal cual figura impreso)",
+  "rut": "RUT del EMISOR: 12 dígitos, solo números. Es el RUT de quien VENDE (arriba, junto al nombre del emisor). NUNCA el RUT COMPRADOR / RECEPTOR / CLIENTE",
   "numero_factura": "número de factura, solo dígitos si es posible",
-  "fecha": "fecha de emisión en formato AAAA-MM-DD",
+  "fecha": "fecha de emisión en formato AAAA-MM-DD (las facturas son recientes: el año actual es ${new Date().getFullYear()}; mirá bien el año impreso)",
   "moneda": "UYU o USD",
   "importe_total": numero decimal del monto total de la factura, sin símbolo de moneda ni separador de miles
 }
@@ -509,11 +743,14 @@ function llenarFormulario(data){
   document.getElementById('fProveedor').value = data.proveedor || '';
   mostrarMetodoAcordado();
   document.getElementById('fRut').value = data.rut || '';
+  cruzarRutConBase('foto');
   document.getElementById('fNumero').value = data.numero_factura || '';
   document.getElementById('fFecha').value = data.fecha || '';
+  mostrarAvisoFecha();
   document.getElementById('fMoneda').value = (data.moneda === 'USD') ? 'USD' : 'UYU';
   document.getElementById('fImporte').value = data.importe_total || '';
   document.getElementById('fSector').value = '';
+  document.getElementById('fMetodo').value = '';
   document.getElementById('fComentario').value = '';
   document.querySelectorAll('#formCard .pill').forEach(p=>p.classList.remove('selected'));
 }
@@ -526,6 +763,25 @@ function resetForm(){
   document.getElementById('fileInput').value = '';
 }
 
+// ---- Control de fecha: avisa si no es del mes actual o del anterior ----
+function controlarFecha(v){
+  if(!v) return '';
+  const d = new Date(v + 'T12:00:00');
+  if(isNaN(d)) return '';
+  const hoy = new Date();
+  const txt = d.toLocaleDateString('es-UY');
+  if(d.getTime() > hoy.getTime() + 2*86400000) return `La fecha de la factura (${txt}) es posterior a hoy.`;
+  const meses = (hoy.getFullYear() - d.getFullYear())*12 + (hoy.getMonth() - d.getMonth());
+  if(meses > 1) return `La fecha de la factura (${txt}) no es de este mes ni del anterior.`;
+  return '';
+}
+function mostrarAvisoFecha(){
+  const el = document.getElementById('fechaHint');
+  if(!el) return;
+  const msg = controlarFecha(document.getElementById('fFecha').value);
+  el.innerHTML = msg ? `<span style="color:var(--warn-ink); font-weight:600;">⚠️ ${msg} Revisá el año contra la factura.</span>` : '';
+}
+
 async function guardarFactura(){
   const origenPill = document.querySelector('#formCard .pill.selected');
   const origen = origenPill ? origenPill.dataset.val : null;
@@ -535,6 +791,10 @@ async function guardarFactura(){
   if(!origen){ alert('Elegí el origen: Curado u Hotel.'); return; }
   if(!proveedor){ alert('Falta el proveedor.'); return; }
   if(!importe){ alert('Falta el importe.'); return; }
+  if(!document.getElementById('fMetodo').value){ alert('Elegí el método de pago (Crédito, Transferencia, Caja Chica...).'); document.getElementById('fMetodo').focus(); return; }
+
+  const avisoFecha = controlarFecha(document.getElementById('fFecha').value);
+  if(avisoFecha && !confirm(avisoFecha + '\n\n¿La fecha está bien? Tocá Cancelar para corregirla.')){ document.getElementById('fFecha').focus(); return; }
 
   const btn = document.getElementById('btnGuardar');
   btn.disabled = true; btn.textContent = 'Guardando...';
@@ -559,17 +819,27 @@ async function guardarFactura(){
   try{
     const scriptUrl = getScriptUrl();
     if(!scriptUrl) throw new Error('Falta configurar la URL del Web App.');
-    const resp = await fetch(scriptUrl, {
+    let result = await leerJSON(await fetch(scriptUrl, {
       method: 'POST',
       body: JSON.stringify({ accion: 'guardar', registro })
-    });
-    const result = await resp.json();
+    }));
+    if(!result.ok && result.duplicado){
+      const d = result.detalle || {};
+      const seguir = confirm(`⚠️ Esta factura ya está cargada.\n\n${d.proveedor || ''} · N° ${registro.numero}\nCargada el ${d.cargada || ''} por ${d.moneda || ''} ${d.importe ?? ''}\n\nNo la cargues de nuevo salvo que sea otra factura distinta.\n¿Guardarla igual?`);
+      if(!seguir){ btn.disabled = false; btn.textContent = 'Guardar factura'; return; }
+      result = await leerJSON(await fetch(scriptUrl, {
+        method: 'POST',
+        body: JSON.stringify({ accion: 'guardar', registro, forzar: true })
+      }));
+    }
     if(!result.ok) throw new Error(result.error || 'Error al guardar');
     if(result.proveedorNuevo){
       alert(`Factura guardada.\n\nEl proveedor "${proveedor}" no estaba en la base: quedó registrado como PENDIENTE para revisión de administración.`);
     }
     resetForm();
-    showTab('lista');
+    document.getElementById('statusWrap').innerHTML =
+      `<div class="status ok">✓ Factura guardada: ${escapeHtml(proveedor)} · ${registro.moneda} ${Number(registro.importe).toLocaleString('es-UY',{minimumFractionDigits:2})}. Ya podés cargar la siguiente.</div>`;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }catch(err){
     console.error(err);
     alert('No se pudo guardar: ' + err.message);
@@ -582,7 +852,7 @@ async function cargarTodas(){
     const scriptUrl = getScriptUrl();
     if(!scriptUrl) return [];
     const resp = await fetch(scriptUrl + '?accion=listar');
-    const result = await resp.json();
+    const result = await leerJSON(resp);
     if(!result.ok) return [];
     const regs = result.registros || [];
     regs.sort((a,b)=> (b.fecha||'').localeCompare(a.fecha||''));
